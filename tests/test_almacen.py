@@ -302,6 +302,32 @@ def main() -> int:
     estado = mod.script_estado_almacen(dict(alm, apps={"una-app": "datos"}))
     caso("estado comprueba que cada app apunta al volumen",
          "NO apunta al volumen" in estado and "una-app" in estado)
+    # Una app que guarda el repo ENTERO (`.`): generacion-reportes-simplificado, 2026-11-27.
+    # La ruta sin barra final es lo que impide que el `rm -rf "$APP"` borre el volumen.
+    def muere(f):
+        try:
+            f()
+        except SystemExit:
+            return True
+        return False
+    caso("'.', './', '' y '/' son el repo entero, SIN barra final",
+         {mod.ruta_app_almacen("r", x) for x in (".", "./", "", "/")} == {"$DEVH/src/r"})
+    caso("una subcarpeta sigue siendo una subcarpeta, sin barra final",
+         mod.ruta_app_almacen("r", "datos/") == "$DEVH/src/r/datos")
+    caso("se niegan las rutas que salen del repo y los nombres de app raros",
+         all(muere(lambda x=x: mod.ruta_app_almacen("r", x)) for x in ("..", "/etc", "a/../b", "a/./b"))
+         and all(muere(lambda a=a: mod.ruta_app_almacen(a, ".")) for a in ("", ".", "..", "a/b")))
+    entero = mod.script_instalar_almacen(dict(alm, apps={"r": "."}), "deploy",
+                                         Path("/home/deploy/.ssh/do_flota.pub"))
+    caso("instalar con el repo entero enlaza ~/src/r, no ~/src/r/",
+         'APP="$DEVH/src/r"' in entero and '$DEVH/src/r/' not in entero)
+    caso("estado con el repo entero mira ~/src/r",
+         'A="$DEVH/src/r";' in mod.script_estado_almacen(dict(alm, apps={"r": "."})))
+    tipo_mini = json.loads((ROOT / "types" / "mini.json").read_text(encoding="utf-8"))
+    caso("el mini guarda en el volumen el repo entero de los informes, y corre su servicio",
+         tipo_mini["almacen"]["apps"].get("generacion-reportes-simplificado") == "."
+         and "generacion-reportes-simplificado" in tipo_mini["services"]
+         and (ROOT / "services" / "generacion-reportes-simplificado.json").exists())
     caso("sin apps declaradas, estado e instalar siguen generándose",
          bool(mod.script_estado_almacen(dict(alm, apps={})))
          and bool(mod.script_instalar_almacen(dict(alm, apps={}), "deploy",

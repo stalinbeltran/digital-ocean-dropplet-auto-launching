@@ -1,5 +1,5 @@
 {
-  "descripcion": "La maquina de control de 512 MB. Siempre hay UNA encendida, pero no siempre la misma: se rehace desde el dev cuando hay que cambiarle el codigo, asi que lo que solo este aqui y no en el llavero o en git se pierde. Mismos privilegios que dev: mismo llavero, misma clave de flota y misma capacidad de crear, reparar y destruir a la otra. NO los mismos repos: desde el 2026-09-11 aqui solo se clona foveal-vision-data, porque la simetria es de CAPACIDADES y no de carga. Lo unico que NO lleva es Claude Code, que en 512 MB lo mata el kernel. Del 2026-09-15 al 2026-10-07 alojo tambien sispla-demo (:8080) y, desde el 2026-09-18, gauss-p (:8030); los dos se RETIRARON el 2026-10-07 por orden del dueno (ver notas, punto 8). Desde el 2026-09-19 aloja tambien graph-simulator (services/graph-simulator.json, :8040), el simulador de grafos en 3D: tercera excepcion declarada, mismo motivo -un servicio que se quiere disponible sin dev-, Node sin dependencias, sin puerta y sin estado; el repo lo clona el SERVICIO. Desde el 2026-10-01 lleva el VOLUMEN `datos` (1 GB, sfo2 desde el 2026-10-07; nacio en nyc1): el almacen de datos de la flota, montado en /mnt/datos, con los repos git desnudos que sirve el usuario `datos` (git-shell, clave de flota, nadie borra). El volumen SOBREVIVE a destruir este droplet; `launch mini` lo vuelve a conectar y montar solo porque esta declarado aqui (`volume`), y el `post` reinstala el servicio git sin tocar el contenido (`almacen instalar`, idempotente). La carpeta de datos de sispla-demo sigue en el volumen (/mnt/datos/apps/sispla-demo) aunque la app ya no corra: en el almacen nadie borra.",
+  "descripcion": "La maquina de control de 512 MB. Siempre hay UNA encendida, pero no siempre la misma: se rehace desde el dev cuando hay que cambiarle el codigo, asi que lo que solo este aqui y no en el llavero o en git se pierde. Mismos privilegios que dev: mismo llavero, misma clave de flota y misma capacidad de crear, reparar y destruir a la otra. NO los mismos repos: desde el 2026-09-11 aqui solo se clona foveal-vision-data, porque la simetria es de CAPACIDADES y no de carga. Lo unico que NO lleva es Claude Code, que en 512 MB lo mata el kernel. Del 2026-09-15 al 2026-10-07 alojo tambien sispla-demo (:8080) y, desde el 2026-09-18, gauss-p (:8030); los dos se RETIRARON el 2026-10-07 por orden del dueno (ver notas, punto 8). Desde el 2026-09-19 aloja tambien graph-simulator (services/graph-simulator.json, :8040), el simulador de grafos en 3D: tercera excepcion declarada, mismo motivo -un servicio que se quiere disponible sin dev-, Node sin dependencias, sin puerta y sin estado; el repo lo clona el SERVICIO. Desde el 2026-10-01 lleva el VOLUMEN `datos` (1 GB, sfo2 desde el 2026-10-07; nacio en nyc1): el almacen de datos de la flota, montado en /mnt/datos, con los repos git desnudos que sirve el usuario `datos` (git-shell, clave de flota, nadie borra). El volumen SOBREVIVE a destruir este droplet; `launch mini` lo vuelve a conectar y montar solo porque esta declarado aqui (`volume`), y el `post` reinstala el servicio git sin tocar el contenido (`almacen instalar`, idempotente). La carpeta de datos de sispla-demo sigue en el volumen (/mnt/datos/apps/sispla-demo) aunque la app ya no corra: en el almacen nadie borra. Desde el 2026-11-27 aloja tambien la app de informes generacion-reportes-simplificado (services/generacion-reportes-simplificado.json, :8765): cuarta excepcion declarada, con puerta propia y abierta a los consultores; su repo ENTERO vive en el volumen (`almacen.apps` con `.`) y la app corre como el usuario `reportes`, sin acceso al llavero.",
   "size": "s-1vcpu-512mb-10gb",
   "region": "sfo2",
   "image": "ubuntu-24-04-x64",
@@ -12,7 +12,8 @@
   "services": [
     "telegram-launcher",
     "graph-simulator",
-    "claude-web"
+    "claude-web",
+    "generacion-reportes-simplificado"
   ],
   "make_launcher": true,
   "post": [
@@ -28,7 +29,9 @@
     "repos": [
       "foveal-vision-data"
     ],
-    "apps": {},
+    "apps": {
+      "generacion-reportes-simplificado": "."
+    },
     "github": "stalinbeltran"
   }
 }

@@ -2146,6 +2146,29 @@ def almacen_declarado() -> dict:
     }
 
 
+def ruta_app_almacen(app: str, sub: str) -> str:
+    """Dónde vive, en la máquina, lo que la app `app` guarda en el volumen.
+
+    `sub` es una carpeta DENTRO del repo de la app (sispla-demo guardaba `datos`), o `.` para
+    el repo ENTERO: generacion-reportes-simplificado versiona en git parte de lo que la app
+    escribe (datos/, salidas/) y guarda fuera de git el resto (usuarios, bitácora, borradores),
+    así que enlazar sólo `datos/` haría que git viera borrados todos sus ficheros versionados.
+
+    ⚠⚠ La ruta sale SIN barra final, y no es estilo: `[ -L "x/" ]` sigue el enlace y da
+    falso, y entonces el `rm -rf "$APP"` de `script_instalar_almacen` borraría el CONTENIDO
+    del volumen en vez del clon recién hecho. Por eso `.`, `./` y `` dan la misma ruta.
+    """
+    if not app or "/" in app or app in (".", ".."):
+        die(f"almacen.apps: '{app}' no es un nombre de app (es el directorio en ~/src).")
+    limpio = sub.strip().strip("/")
+    if limpio in ("", "."):
+        return f"$DEVH/src/{app}"
+    partes = limpio.split("/")
+    if sub.startswith("/") or ".." in partes or "." in partes:
+        die(f"almacen.apps: '{sub}' de '{app}' tiene que ser una carpeta relativa al repo, o '.'.")
+    return f"$DEVH/src/{app}/{limpio}"
+
+
 def bloque_alias_ssh(ip: str, clave: Path) -> str:
     return "\n".join(
         [
@@ -2301,7 +2324,7 @@ def script_instalar_almacen(alm: dict, dev_user: str, pub: Path, espejar: bool =
     # (mini rehecho), ganan los del volumen; lo recién instalado se descarta.
     for app, sub in alm["apps"].items():
         lineas += [
-            f'APP="$DEVH/src/{app}/{sub}"',
+            f'APP="{ruta_app_almacen(app, sub)}"',
             f'DEST="$APPS/{app}"',
             f"SVC={shq(app)}",
             'if [ -L "$APP" ]; then',
@@ -2488,7 +2511,7 @@ def script_estado_almacen(alm: dict) -> str:
     apps = []
     for app, sub in alm["apps"].items():
         apps += [
-            f'A="$DEVH/src/{app}/{sub}"; D="{monte}/apps/{app}"',
+            f'A="{ruta_app_almacen(app, sub)}"; D="{monte}/apps/{app}"',
             'if [ "$(readlink "$A" 2>/dev/null)" = "$D" ]; then',
             f'  echo "app       {app}: $A -> volumen ($(du -sh "$D" 2>/dev/null | cut -f1))"',
             "else",
