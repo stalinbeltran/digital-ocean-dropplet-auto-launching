@@ -433,6 +433,10 @@ su `post` hace `almacen conectar --ligero`, que lo clona **del almacén** con `-
 - ⚠ Un estudio de foveal-vision en un dev ligero **no guarda sus resultados**
   (`fv.settings.data_root` no ve `runs/`): antes, `almacen completar`.
 - `launch` imprime al final los tiempos por fase (`fase()` / `resumen_cronometro()`).
+- **Medido después, mismo día y mismo camino (desde el mini): 5 min 12 s** (antes 6 min 42 s).
+  El clon ligero tarda 5 s y pesa 7,9 MB en el dev (antes ~1 GB). `almacen completar`: 29 s.
+  Lo que queda grande y no es de datos: cloud-init (~140 s) y la instalación de
+  `foveal-vision-web` (~80 s, torch + front).
 - Tests: `tests/test_almacen_ligero.py` (repos git de verdad; el caro es que empujar desde la
   copia ligera no borre del almacén lo que no se trajo).
 

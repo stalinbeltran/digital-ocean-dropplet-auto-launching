@@ -2796,7 +2796,7 @@ def almacen_completar(alm: dict, solo_repo: str) -> None:
             log(f"  {repo}: ya es un clon completo.")
             continue
         log(f"  {repo}: trayendo del almacén todo lo que la copia ligera no trajo "
-            "(cientos de MB: tarda unos minutos)…")
+            "(~600 MB; medido el 2026-12-13: 29 s)…")
         if sparse == "true":
             code, _o, err = _git(clon, "sparse-checkout", "disable")
             if code != 0:

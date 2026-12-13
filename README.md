@@ -855,7 +855,7 @@ Cuando quieras trabajar con esos datos, pídeselo a claude en el dev, o corre de
 python3 scripts/do_droplet.py almacen completar
 ```
 
-Trae unos 600 MB del mini y tarda unos minutos. ⚠️ Sin eso, un estudio de foveal-vision
+Trae unos 600 MB del mini: medido el 2026-12-13, 29 s. ⚠️ Sin eso, un estudio de foveal-vision
 corrido en el dev **no guarda sus resultados**. rizo-2 se pide con `/use revisor` →
 `instalar`.
 
