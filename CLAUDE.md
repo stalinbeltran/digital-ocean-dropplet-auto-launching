@@ -83,7 +83,7 @@ aparezca un objetivo nuevo, añádelo aquí en vez de dejarlo sólo en la conver
 - [scripts/do_droplet.py](scripts/do_droplet.py) — CLI de todo el ciclo de vida
   (`keygen`, `register-key`, `clave-flota`, `autorizar-flota`, `types`, `sizes`,
   `launch`, `provision`, `list`, `ssh`, `remoto`, `flota`, `llavero`, `entornos`,
-  `update`, `destroy`). `update` es la excepción: actúa sobre la máquina donde se
+  `update`, `pulso`, `destroy`). `update` es la excepción: actúa sobre la máquina donde se
   ejecuta, no sobre la API, y se lanza dentro del droplet.
   **Sólo stdlib a propósito**: debe correr en cualquier máquina con Python 3.9+
   sin `pip install`. No introduzcas dependencias sin motivo fuerte.
@@ -386,6 +386,27 @@ ciclo asíncrono y polling, `user_data`/cloud-init, claves SSH, destrucción, re
 - Etiqueta siempre los droplets efímeros (`tags`) para poder limpiarlos con una sola llamada
   (`DELETE /v2/droplets?tag_name=...`) aunque el proceso lanzador muera.
 - `private_networking` está deprecado; usa `vpc_uuid`.
+
+## `pulso` y el `destroy` que no corta a claude a la primera (2026-12-13)
+
+El 2026-12-09 `c` no contestó en 1 h 40 min, se destruyó el dev y no hubo nada que investigar.
+Desde el 2026-12-13 (diseño en
+[`telegram-coordinator/docs/eventos-y-pulso.md`](https://github.com/stalinbeltran/telegram-coordinator/blob/main/docs/eventos-y-pulso.md)):
+
+- **`pulso` y `ocupado` son DATO del servicio** (`services/*.json`), como `url` y `pre_destroy`:
+  el lanzador sólo corre el comando dentro de la máquina (`script_de_servicio`) y lee su
+  código. `ocupado` sale con **10** si hay trabajo en curso.
+- **`destroy <nombre> --yes` con trabajo en curso NO destruye a la primera; repetirlo en
+  `CONFIRMAR_DESTROY_S` (10 min) sí.** Decisión del dueño: sin flags nuevos, el `--yes` de
+  siempre dos veces. La marca va en `~/.cache/do_droplet/destroy-pendientes.json` de la máquina
+  que destruye, por id y **con su caducidad**: una vieja no confirma nada.
+  ⚠ **`--tag` no se para nunca** (es el freno `apagar-do`, R11), y **no saber no bloquea**: si
+  la máquina no contesta, se avisa y se destruye. Las dos cosas tienen test
+  (`tests/test_pulso_y_destroy.py`), porque romperlas convierte una protección en una factura.
+- Un dev que se destruye **a sí mismo** desde su chat no se ve ocupado por ese turno:
+  `ocupaciones_de` le pasa su `COORD_SESSION` sólo si `mi_droplet_id()` es el destino.
+- El `pre_destroy` del coordinador archiva ahora la conversación a medias y el journal, así
+  que la recogida tiene **180 s** y no 60. Sigue sin poder impedir el destroy.
 
 ## cloud-init.yaml: cuidado con los caracteres no ASCII
 

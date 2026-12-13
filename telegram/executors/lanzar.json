@@ -1,11 +1,12 @@
 {
   "name": "lanzar",
-  "descripcion": "Cualquier comando de do_droplet.py, sobre DigitalOcean. Un tipo que se llame igual que el droplet trae solo sus repos, variables y pasos finales. `list` a secas enseña LAS DOS nubes (lo mismo que el ejecutor `estado`), porque desde el movil la pregunta nunca es 'que droplets hay' sino 'que estoy pagando'; con argumentos (`list --tag x`) sigue siendo solo DigitalOcean, que es de quien son las etiquetas.",
+  "descripcion": "Cualquier comando de do_droplet.py, sobre DigitalOcean. Un tipo que se llame igual que el droplet trae solo sus repos, variables y pasos finales. `list` a secas enseña LAS DOS nubes (lo mismo que el ejecutor `estado`), porque desde el movil la pregunta nunca es 'que droplets hay' sino 'que estoy pagando'; con argumentos (`list --tag x`) sigue siendo solo DigitalOcean, que es de quien son las etiquetas. `pulso dev` dice, sin tocarlo, si claude sigue trabajando en el dev; y `destroy dev --yes` con claude a mitad de un turno no destruye a la primera: repetirlo en 10 min lo confirma.",
   "ejemplos": [
     "list",
     "list --tag ephemeral",
     "launch dev",
     "types",
+    "pulso dev",
     "destroy prueba --yes",
     "ssh mini --cmd 'uptime'"
   ],

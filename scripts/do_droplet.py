@@ -1823,9 +1823,195 @@ def limpiar_antes_de_destruir(droplet: dict, timeout: int = 30) -> None:
         if not port:
             log(f"  {nombre}: no contesta por SSH en {timeout}s. Se destruye igual.")
             return
-        run_remote_script(ip, port, script, timeout=timeout * 2)
+        # ⚠ El plazo de la recogida es MAYOR que el de conexión desde el 2026-12-13: además
+        # de la foto, el coordinador archiva ahí la conversación de claude a medias
+        # (`guardar-conversacion.mjs`, que redacta transcripts de MB) y sube el journal.
+        # Con 60 s se cortaba a medias justo lo que se quería guardar. Sigue acotado: lo
+        # peor es esperar 3 min, nunca dejar el droplet vivo.
+        run_remote_script(ip, port, script, timeout=timeout * 6)
     except (Exception, SystemExit) as exc:  # noqa: BLE001 - ver arriba
         log(f"  {nombre}: no pude recoger ({type(exc).__name__}: {exc}). Se destruye igual.")
+
+
+# ------------------------------------------------- pulso, y «¿está ocupada?»
+#
+# Pedido por el dueño el 2026-12-13, tras la noche del 2026-12-09: escribió a claude en el
+# dev, no contestó en 1 h 40 min, y lo destruyó sin poder saber si claude trabajaba o estaba
+# colgado. Dos preguntas que se contestan DENTRO de la máquina, y por eso, como `url` y
+# `pre_destroy`, son un COMANDO que declara cada servicio (R7): el lanzador no sabe qué es un
+# turno ni qué es claude; sabe correr lo declarado y leer su código de salida.
+#
+#   "pulso":   imprime un informe para una persona. Sólo lee.
+#   "ocupado": exit 10 = hay trabajo en curso (una línea por cosa en stdout);
+#              exit 0  = libre;  cualquier otro = no lo sé.
+
+#: Código de salida de un comando `ocupado` cuando hay trabajo en curso.
+OCUPADO = 10
+#: El script de servicio sale con esto si el servicio no está instalado en esa máquina.
+NO_INSTALADO = 97
+#: Cuánto vale un primer `destroy --yes` frenado: repetirlo dentro de este plazo destruye.
+CONFIRMAR_DESTROY_S = 600
+
+
+def comandos_de_servicio(campo: str) -> list[tuple[list[str], str, str]]:
+    """`(servicios, carpeta, comando)` de cada servicio que declara `campo`, SIN repetir.
+
+    Sin repetir porque dos descriptores pueden compartir repo y comando: el bot del dev
+    (`telegram-coordinator`) y el del mini (`telegram-launcher`) son el MISMO coordinador.
+    En una máquina sólo hay uno de los dos, pero el script los probaría ambos y el informe
+    saldría dos veces.
+    """
+    vistos: dict[tuple[str, str], list[str]] = {}
+    for svc in all_services():
+        if svc.get(campo):
+            vistos.setdefault((svc["dir"], svc[campo]), []).append(svc["name"])
+    return [(nombres, carpeta, cmd) for (carpeta, cmd), nombres in vistos.items()]
+
+
+def script_de_servicio(carpeta: str, comando: str, entorno: dict[str, str] | None = None) -> str:
+    """Corre `comando` DENTRO de la máquina, en el repo del servicio, como su dueño.
+
+    Igual que `pre_destroy_script`: el repo se busca en el disco y el usuario se lee de él
+    (R16), con shell de login para que vea `dev-secrets.env`. Sale con `NO_INSTALADO` si ese
+    repo no está en esta máquina, y si no con el código del propio comando (`exec`).
+    """
+    prefijo = " ".join(f"{k}={shq(v)}" for k, v in (entorno or {}).items())
+    dentro = f"{prefijo} {comando}".strip()
+    return "\n".join(
+        [
+            "set -u",
+            f"D=$(ls -d /home/*/src/{carpeta} /root/src/{carpeta} 2>/dev/null | head -1 || true)",
+            f'[ -n "${{D:-}}" ] && [ -d "$D" ] || exit {NO_INSTALADO}',
+            'U=$(stat -c %U "$D")',
+            f'cd "$D" && exec sudo -u "$U" -H bash -lc {shq(dentro)}',
+        ]
+    )
+
+
+def mi_droplet_id() -> int | None:
+    """El id del droplet en el que corre ESTE proceso, o None si no es un droplet.
+
+    Lo dice la API de metadatos, que sólo existe dentro de un droplet: un dato de la
+    máquina (R16), no una suposición por el nombre del host.
+    """
+    if sys.platform != "linux" or not Path("/var/lib/cloud").exists():
+        return None
+    try:
+        with urllib.request.urlopen("http://169.254.169.254/metadata/v1/id", timeout=1) as r:
+            return int(r.read().decode().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def ocupaciones_de(droplet: dict, timeout: int = 30) -> tuple[list[str], str]:
+    """¿Qué trabajo hay en curso en esa máquina? Devuelve `(lineas, aviso)`.
+
+    `lineas` vacío y `aviso` vacío = libre. `aviso` con texto = NO SE PUDO SABER, y quien
+    llama sigue: no saber no es saber que hay algo en curso, y bloquear un destroy porque
+    la máquina no contesta convertiría una avería en una factura (la regla de
+    `limpiar_antes_de_destruir`). Nunca levanta.
+
+    ⚠ Si el destroy sale de un turno del bot de ESA MISMA máquina (un dev que se destruye
+    a sí mismo desde su chat), ese turno es el que pregunta: se le pasa su `COORD_SESSION`
+    para que `pulso.mjs` no lo cuente, o la máquina estaría «ocupada» siempre.
+    """
+    nombre = droplet.get("name", "?")
+    try:
+        comandos = comandos_de_servicio("ocupado")
+        if not comandos:
+            return [], ""
+        ip = public_ip(droplet)
+        if not ip:
+            return [], f"  {nombre}: sin IP; no puedo preguntar si tiene trabajo en curso."
+        port = wait_for_ssh(ip, timeout=min(timeout, 20))
+        if not port:
+            return [], f"  {nombre}: no contesta por SSH; no sé si tiene trabajo en curso."
+        entorno = {}
+        if os.environ.get("COORD_SESSION") and mi_droplet_id() == droplet.get("id"):
+            entorno["COORD_SESSION"] = os.environ["COORD_SESSION"]
+        lineas: list[str] = []
+        avisos: list[str] = []
+        for servicios, carpeta, cmd in comandos:
+            code, salida, err = run_remote_split(
+                ip, port, script_de_servicio(carpeta, cmd, entorno), timeout=timeout
+            )
+            if code in (0, NO_INSTALADO):
+                continue
+            if code == OCUPADO:
+                lineas += [l.strip() for l in salida.splitlines() if l.strip()]
+                continue
+            pista = (err.strip() or salida.strip() or f"código {code}").splitlines()[-1]
+            avisos.append(f"  {nombre}: no sé si {'/'.join(servicios)} tiene trabajo en curso ({pista}).")
+        return lineas, "\n".join(avisos)
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 - nunca impide destruir
+        return [], f"  {nombre}: no pude preguntar si tiene trabajo en curso ({type(exc).__name__}: {exc})."
+
+
+def _ruta_confirmaciones() -> Path:
+    """Dónde se apunta un `destroy` frenado, para que repetirlo lo confirme.
+
+    En la máquina que DESTRUYE (es su orden la que se repite), por id de droplet (R16).
+    `DO_DESTROY_PENDIENTES` lo cambia (los tests).
+    """
+    return Path(
+        os.environ.get("DO_DESTROY_PENDIENTES")
+        or Path.home() / ".cache" / "do_droplet" / "destroy-pendientes.json"
+    )
+
+
+def confirmaciones_vivas(ahora: float | None = None) -> dict[str, float]:
+    """Los `destroy` frenados que todavía valen: `{id: cuando}`.
+
+    ⚠ LA CADUCIDAD, AL LADO (regla 3 de escritura del coordinador): una marca de hace más
+    de `CONFIRMAR_DESTROY_S` NO confirma nada, se ignora y se borra la próxima vez que se
+    escriba. Sin esto, un `destroy` frenado un martes confirmaría en silencio el `destroy`
+    del jueves, que es justo el corte sin aviso que esto existe para evitar.
+    """
+    ahora = time.time() if ahora is None else ahora
+    try:
+        datos = json.loads(_ruta_confirmaciones().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {
+        k: v for k, v in datos.items()
+        if isinstance(v, (int, float)) and 0 <= ahora - v <= CONFIRMAR_DESTROY_S
+    }
+
+
+def _guardar_confirmaciones(vivas: dict[str, float]) -> None:
+    ruta = _ruta_confirmaciones()
+    try:
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        ruta.write_text(json.dumps(vivas), encoding="utf-8")
+    except OSError as exc:
+        log(f"  (no pude apuntar la confirmación en {ruta}: {exc}; repetir no la confirmará)")
+
+
+def cmd_pulso(args: argparse.Namespace) -> None:
+    """¿Sigue vivo lo que corre en esa máquina? Pregunta a cada servicio que declare `pulso`.
+
+    Sólo lee: no toca turnos, sesiones ni procesos. Es la pregunta que se hace desde el
+    móvil cuando claude lleva rato sin contestar, y por eso va por el mini (`/use lanzar` →
+    `pulso dev`): el tema ocupado del dev no se toca.
+    """
+    droplet, ip, port = resolve_target(args.name, args.port or 0)
+    comandos = comandos_de_servicio("pulso")
+    if not comandos:
+        die("Ningún servicio de services/ declara `pulso`: no hay nada a lo que preguntar.")
+    algo = False
+    for servicios, carpeta, cmd in comandos:
+        code, salida, err = run_remote_split(ip, port, script_de_servicio(carpeta, cmd), timeout=60)
+        if code == NO_INSTALADO:
+            continue
+        algo = True
+        if code != 0:
+            die(
+                f"{'/'.join(servicios)} en '{droplet['name']}': el pulso falló (código {code}).\n"
+                + (err.strip() or salida.strip())
+            )
+        log(salida.rstrip())
+    if not algo:
+        die(f"En '{droplet['name']}' no está instalado ningún servicio que declare `pulso`.")
 
 
 def cmd_destroy(args: argparse.Namespace) -> None:
@@ -1840,16 +2026,62 @@ def cmd_destroy(args: argparse.Namespace) -> None:
     log("Se van a DESTRUIR estos droplets (irreversible):")
     for d in droplets:
         log(f"  - {d['name']} (id {d['id']}, {public_ip(d) or 'sin IP'})")
+
+    # D1, decidido por el dueño el 2026-12-13: un dev con claude a mitad de un turno NO se
+    # destruye al primer `--yes`. Se dice qué hay en curso, y REPETIR la misma orden dentro
+    # de CONFIRMAR_DESTROY_S lo confirma. Sin flags nuevos: el `--yes` de siempre, dos veces.
+    #   · Con `--tag` (el freno `apagar-do`) avisa y NO se para: un freno que se puede
+    #     bloquear no es un freno (R11).
+    #   · Sin `--yes` (terminal) se enseña antes de preguntar: la pregunta ES la confirmación.
+    #   · Si no se puede preguntar a la máquina, se avisa y se sigue (ver ocupaciones_de).
+    vivas = confirmaciones_vivas()
+    frenados: list[tuple[dict, list[str]]] = []
+    for d in droplets:
+        lineas, aviso = ocupaciones_de(d)
+        if aviso:
+            log(aviso)
+        if not lineas:
+            continue
+        log(f"\n⚠ {d['name']} tiene trabajo EN CURSO:")
+        for l in lineas:
+            log(f"    {l}")
+        if args.tag or not args.yes:
+            continue
+        if str(d["id"]) in vivas:
+            log(f"  Confirmado: ya lo pediste hace {int(time.time() - vivas[str(d['id'])])} s. Se destruye igual.")
+        else:
+            frenados.append((d, lineas))
+
     if not args.yes and not confirmar("\nEscribe 'si' para confirmar: "):
         log("Cancelado.")
         return
+
+    if frenados:
+        for d, _ in frenados:
+            vivas[str(d["id"])] = time.time()
+        _guardar_confirmaciones(vivas)
+        droplets = [d for d in droplets if d not in [f for f, _ in frenados]]
 
     for d in droplets:
         limpiar_antes_de_destruir(d)
         api("DELETE", f"/v2/droplets/{d['id']}")
         log(f"Destruido {d['name']}.")
+        vivas.pop(str(d["id"]), None)
+    if droplets:
+        _guardar_confirmaciones(vivas)
+        wait_until_gone([d["id"] for d in droplets])
 
-    wait_until_gone([d["id"] for d in droplets])
+    if frenados:
+        nombres = ", ".join(d["name"] for d, _ in frenados)
+        orden = f"destroy {args.name or cfg('DO_DROPLET_NAME')} --yes"
+        die(
+            f"NO he destruido {nombres}: tiene trabajo en curso (arriba, qué y desde cuándo).\n"
+            f"  Si quieres destruirlo igual, repite la misma orden en los próximos "
+            f"{CONFIRMAR_DESTROY_S // 60} min:\n"
+            f"    {orden}\n"
+            f"  Antes, si quieres ver qué está haciendo:  pulso {nombres.split(',')[0]}\n"
+            "  El droplet SIGUE VIVO Y FACTURANDO mientras tanto."
+        )
 
 
 def wait_until_gone(droplet_ids: list[int], timeout: int = 120) -> None:
@@ -2902,18 +3134,24 @@ def run_remote_script(ip: str, port: int, script: str, timeout: float | None = N
     return proc.returncode
 
 
-def run_remote_split(ip: str, port: int, script: str) -> tuple[int, str, str]:
+def run_remote_split(
+    ip: str, port: int, script: str, timeout: float | None = None
+) -> tuple[int, str, str]:
     """Como run_remote_capture, pero con stdout y stderr SEPARADOS.
 
     Existe porque hay salidas que se leen a máquina y no a ojo: cuando lo que
     vuelve es un DATO (una dirección), mezclarlo con el saludo de un `.bashrc` o
     con un aviso de ssh lo corrompe. Quien sólo quiere enseñárselo al usuario
     sigue usando `run_remote_capture`, que los junta como siempre.
+
+    `timeout` levanta `subprocess.TimeoutExpired`: quien lo pase decide qué
+    significa no haber tenido respuesta (ver `ocupaciones_de`).
     """
     proc = subprocess.run(
         ssh_command(ip, port, user="root") + ["bash -s"],
         input=script.encode("utf-8"),
         capture_output=True,
+        timeout=timeout,
     )
     return (
         proc.returncode,
@@ -3316,6 +3554,11 @@ def load_service(name: str) -> dict:
     # que se abre. Opcional; sin él, `launch` no anuncia ninguna. El detalle de
     # por qué es un comando y no un patrón de URL, en `url_de_servicio`.
     svc.setdefault("url", "")
+    # Las dos preguntas que se contestan DENTRO de la máquina (desde el 2026-12-13):
+    # `pulso` (un informe, sólo lee) y `ocupado` (exit 10 si hay trabajo en curso), que
+    # usa `destroy` para no cortar a claude a mitad sin avisar. Ver `ocupaciones_de`.
+    svc.setdefault("pulso", "")
+    svc.setdefault("ocupado", "")
     svc.setdefault("env_prefix", "")
     svc.setdefault("env_file", ".env")
     # ¿Da MANDO propio a la máquina que lo corre? Lo declaran los dos bots
@@ -6398,6 +6641,14 @@ def main() -> None:
     )
     p.set_defaults(func=cmd_almacen)
 
+    p = sub.add_parser(
+        "pulso",
+        help="¿sigue vivo lo que corre allí (claude)? Sólo lee: no toca el trabajo en curso",
+    )
+    p.add_argument("name", nargs="?")
+    p.add_argument("--port", type=int)
+    p.set_defaults(func=cmd_pulso)
+
     p = sub.add_parser("destroy", help="destruye el droplet")
     p.add_argument("name", nargs="?")
     p.add_argument("--tag", help="destruye todos los que lleven este tag")
@@ -6405,7 +6656,9 @@ def main() -> None:
         "--yes",
         action="store_true",
         help="sin confirmación interactiva; obligatorio donde no hay terminal "
-        "(Telegram, cron, ssh no interactivo)",
+        "(Telegram, cron, ssh no interactivo). Si la máquina tiene trabajo en curso "
+        f"(claude a mitad de un turno), la primera vez NO destruye: repetirlo en "
+        f"{CONFIRMAR_DESTROY_S // 60} min lo confirma",
     )
     p.set_defaults(func=cmd_destroy)
 

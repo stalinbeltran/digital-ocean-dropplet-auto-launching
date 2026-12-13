@@ -814,8 +814,33 @@ lanzar   launch dev          (al Lanzador)   ~5 min, y dev arranca con su bot
 …trabajas hablándole al Coordinador…
 estado                       (al Lanzador)   qué hay vivo en las dos nubes
 flota                        (a cualquiera)  qué le falta a cada máquina
+lanzar   pulso dev           (al Lanzador)   ¿sigue trabajando claude? sin tocarlo
 lanzar   destroy dev --yes   (al Lanzador)
 ```
+
+### Cuando claude lleva rato sin contestar: `pulso`, y `destroy` que no corta a la primera
+
+`pulso <máquina>` pregunta DENTRO de la máquina, **sin tocar** el turno ni la sesión: si el bot
+está vivo, qué turno está en curso y desde cuándo, si claude gasta CPU, qué procesos corre (un
+build, un test) y sus últimos pasos, con una lectura (trabajando / esperando / sin señales).
+Pídelo desde el **mini**: en el dev, `/use` en el tema ocupado le cambiaría la sesión.
+
+```
+tú (Lanzador) → pulso dev
+bot ← 🫀 Pulso · … · Tema principal · c · desde 20:05:11 UTC (35 min)
+        claude vivo · CPU 63 % · procesos hijos: bash «./gradlew assembleDebug» · java …
+        → ✅ TRABAJANDO: hay CPU o pasos recientes
+```
+
+Y `destroy dev --yes` con claude **a mitad de un turno no destruye a la primera**: dice qué
+está haciendo y desde cuándo, y sale con error. **Repetir la misma orden en los 10 minutos
+siguientes lo destruye.** `destroy --tag` (el freno `apagar-do`) avisa pero no se para, y si
+no se puede preguntar a la máquina, avisa y destruye.
+
+Al destruir, el dev sube además al almacén (`coordinador/do-<id>/` del repo de datos) lo que
+hizo su bot —comandos incluidos—, su journal y la conversación de claude a medias, para poder
+investigar después. El diseño, en
+[`telegram-coordinator/docs/eventos-y-pulso.md`](https://github.com/stalinbeltran/telegram-coordinator/blob/main/docs/eventos-y-pulso.md).
 
 ⚠️ `apagar-do` **también destruye dev**, que lleva tag `ephemeral` a propósito. Para matar
 sólo una de varias, por nombre: `lanzar destroy dev-02 --yes`.
@@ -924,6 +949,7 @@ python tests/test_url_servicio.py
 python tests/test_provision_incompleto.py
 python tests/test_espera_arranque.py
 python tests/test_pre_destroy.py
+python tests/test_pulso_y_destroy.py
 python tests/test_clave_de_entrada.py
 python tests/test_clave_vast.py
 ```
@@ -1417,6 +1443,7 @@ python scripts/do_droplet.py ssh               # conectar
 python scripts/do_droplet.py ip                # sólo la IP
 python scripts/do_droplet.py service logs telegram-coordinator  # log de un servicio
 python scripts/do_droplet.py update            # DENTRO del droplet: git pull + reinicios
+python scripts/do_droplet.py pulso dev         # ¿sigue trabajando claude allí? (sólo lee)
 python scripts/do_droplet.py destroy           # destruir (pide confirmación)
 python scripts/do_droplet.py destroy --tag ephemeral --yes   # limpieza de las de trabajo
 ```
