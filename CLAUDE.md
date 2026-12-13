@@ -83,7 +83,8 @@ aparezca un objetivo nuevo, añádelo aquí en vez de dejarlo sólo en la conver
 - [scripts/do_droplet.py](scripts/do_droplet.py) — CLI de todo el ciclo de vida
   (`keygen`, `register-key`, `clave-flota`, `autorizar-flota`, `types`, `sizes`,
   `launch`, `provision`, `list`, `ssh`, `remoto`, `flota`, `llavero`, `entornos`,
-  `update`, `pulso`, `destroy`). `update` es la excepción: actúa sobre la máquina donde se
+  `update`, `pulso`, `destroy`; `almacen completar` trae entero el repo de datos que el dev
+  recibe ligero). `update` es la excepción: actúa sobre la máquina donde se
   ejecuta, no sobre la API, y se lanza dentro del droplet.
   **Sólo stdlib a propósito**: debe correr en cualquier máquina con Python 3.9+
   sin `pip install`. No introduzcas dependencias sin motivo fuerte.
@@ -407,6 +408,33 @@ Desde el 2026-12-13 (diseño en
   `ocupaciones_de` le pasa su `COORD_SESSION` sólo si `mi_droplet_id()` es el destino.
 - El `pre_destroy` del coordinador archiva ahora la conversación a medias y el journal, así
   que la recogida tiene **180 s** y no 60. Sigue sin poder impedir el destroy.
+
+## El repo de datos llega LIGERO al dev (2026-12-13)
+
+Pedido por el dueño («elimina la necesidad de foveal-vision-data … no dejemos que nada se
+pierda … en conversaciones trae sólo la última»). `types/dev.json` ya no lo lleva en `repos`:
+su `post` hace `almacen conectar --ligero`, que lo clona **del almacén** con `--depth 1
+--filter=blob:none` y sparse-checkout (`LIGERO_PATRONES` + la última conversación).
+`almacen completar` lo vuelve entero. El revisor de rizo-2 tampoco se repone al nacer.
+
+- **Por qué, medido ese día lanzando desde el mini (antes: 6 min 42 s):** 13 s clonando de
+  GitHub una copia que se tiraba entera (no compartía **ni un objeto** con el almacén: 0 de
+  13 936), 21 s trayendo del almacén sus ~620 MB, y 86 s el `reponer.sh` de rizo-2. ⚠ Lo que
+  yo había estimado antes de medir —94 s de empaquetado en el mini— era el triple de lo real:
+  `upload-pack` reutiliza el pack. Mídelo antes de contarlo.
+- ⚠ **El coordinador SÍ necesita el repo**: archiva ahí conversaciones, la foto al destruir y
+  su log de errores. Por eso es ligero y no ausente. Su archivador pregunta a **git** qué
+  existe (no al disco), lee bajo demanda lo que no está y empuja con `git add --sparse`
+  (`telegram-coordinator` `e2de6c3`). Un archivador que sólo mire el disco pisaría una
+  conversación archivada con el mismo nombre y desindexaría las demás, en silencio.
+- ⚠ **El almacén necesita `uploadpack.allowFilter` y `allowAnySHA1InWant`** (`CONFIG_ALMACEN`,
+  se aplican con `almacen instalar`). Sin ellas el filtro se ignora y el dev vuelve a bajar todo
+  sin decir nada.
+- ⚠ Un estudio de foveal-vision en un dev ligero **no guarda sus resultados**
+  (`fv.settings.data_root` no ve `runs/`): antes, `almacen completar`.
+- `launch` imprime al final los tiempos por fase (`fase()` / `resumen_cronometro()`).
+- Tests: `tests/test_almacen_ligero.py` (repos git de verdad; el caro es que empujar desde la
+  copia ligera no borre del almacén lo que no se trajo).
 
 ## cloud-init.yaml: cuidado con los caracteres no ASCII
 

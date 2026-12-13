@@ -842,6 +842,26 @@ hizo su bot —comandos incluidos—, su journal y la conversación de claude a 
 investigar después. El diseño, en
 [`telegram-coordinator/docs/eventos-y-pulso.md`](https://github.com/stalinbeltran/telegram-coordinator/blob/main/docs/eventos-y-pulso.md).
 
+### El repo de datos llega «ligero» al dev, y se completa cuando se pide
+
+Desde el 2026-12-13 el dev **no** se baja `foveal-vision-data` entero: lo trae del almacén
+sin historia y sólo con lo que usa el bot (sus fotos, su log de errores, el índice de
+conversaciones y la última). Lo demás —los datos de los estudios y la historia— **sigue en
+el almacén**, no se pierde nada. Y el revisor de rizo-2 ya no se prepara al lanzar.
+
+Cuando quieras trabajar con esos datos, pídeselo a claude en el dev, o corre dentro del dev:
+
+```bash
+python3 scripts/do_droplet.py almacen completar
+```
+
+Trae unos 600 MB del mini y tarda unos minutos. ⚠️ Sin eso, un estudio de foveal-vision
+corrido en el dev **no guarda sus resultados**. rizo-2 se pide con `/use revisor` →
+`instalar`.
+
+`launch` dice al final cuánto tardó cada fase («Tiempos (… en total)»), para que la pregunta
+«¿por qué tarda más?» se conteste mirando la salida.
+
 ⚠️ `apagar-do` **también destruye dev**, que lleva tag `ephemeral` a propósito. Para matar
 sólo una de varias, por nombre: `lanzar destroy dev-02 --yes`.
 
@@ -950,6 +970,7 @@ python tests/test_provision_incompleto.py
 python tests/test_espera_arranque.py
 python tests/test_pre_destroy.py
 python tests/test_pulso_y_destroy.py
+python tests/test_almacen_ligero.py
 python tests/test_clave_de_entrada.py
 python tests/test_clave_vast.py
 ```

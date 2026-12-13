@@ -222,7 +222,10 @@ def test_paridad_de_tipos(mod):
                   "name", "post", "image", "repos", "volume", "almacen"}
     fallos = []
     for campo in set(mini) | set(dev):
-        if campo in permitidas:
+        # `nota_*` es texto, como `notas`: documenta por qué un tipo es como es y no
+        # cambia la máquina. Desde el 2026-10-16 (`nota_experimentos_cnn`) este test
+        # fallaba por eso y no por una diferencia de capacidades.
+        if campo in permitidas or campo.startswith("nota_"):
             continue
         if mini.get(campo) != dev.get(campo):
             fallos.append(

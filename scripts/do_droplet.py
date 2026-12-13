@@ -1481,6 +1481,7 @@ def cmd_launch(args: argparse.Namespace) -> None:
         log(json.dumps(body, indent=2, ensure_ascii=False))
         return
 
+    cronometro_empieza()
     created = api("POST", "/v2/droplets", body)
     droplet_id = created["droplet"]["id"]
     action_id = created["links"]["actions"][0]["id"]
@@ -1492,9 +1493,11 @@ def cmd_launch(args: argparse.Namespace) -> None:
     if not ip:
         die("El droplet está activo pero no tiene IP pública asignada.")
     log(f"Activo. IP pública: {ip}")
+    fase("crear el droplet (API)")
 
     log(f"Esperando a que SSH acepte conexiones (puertos {cfg('DO_SSH_PORTS')})…")
     port = wait_for_ssh(ip)
+    fase("esperar SSH")
     if port:
         log(f"SSH listo en el puerto {port}.")
     else:
@@ -1532,6 +1535,7 @@ def cmd_launch(args: argparse.Namespace) -> None:
                 f"  Reintenta con: python scripts/do_droplet.py volume attach {vol['name']}"
                 f" --droplet {name}"
             )
+        fase("montar el volumen")
 
     if tipo.get("post") and port and not args.no_provision:
         ejecutar_post(name, ip, port, tipo["post"])
@@ -1540,6 +1544,8 @@ def cmd_launch(args: argparse.Namespace) -> None:
     port_flag = f"-p {port} " if port and port != 22 else ""
     log("\n" + "=" * 62)
     log(f"  {name}  ·  {ip}")
+    for linea in resumen_cronometro():
+        log(linea)
     log(f"  ssh {port_flag}-i {key_file} {cfg('DO_SSH_USER')}@{ip}")
     log(f"  o simplemente:  python scripts/do_droplet.py ssh {name}")
     if not args.no_provision:
@@ -1589,6 +1595,45 @@ def cmd_launch(args: argparse.Namespace) -> None:
         )
 
 
+# El CRONÓMETRO de `launch` (2026-12-13). La pregunta «¿por qué cada dev tarda más?» sólo
+# se pudo contestar a mano: el journal del bot da el total y nada más, y el desglose salió
+# de lanzar uno con la hora pegada a cada línea. Con esto el propio lanzamiento lo dice al
+# final, por stdout —que es lo que el bot publica cuando sale con 0—.
+_CRONO: list = []          # [(fase, segundos)]
+_CRONO_T = [0.0]           # cuándo empezó la fase en curso; 0 = no se cronometra
+
+
+def cronometro_empieza() -> None:
+    _CRONO.clear()
+    _CRONO_T[0] = time.time()
+
+
+def fase(nombre: str) -> None:
+    """Cierra la fase en curso con este nombre. Sin cronómetro en marcha no hace nada."""
+    if not _CRONO_T[0]:
+        return
+    ahora = time.time()
+    _CRONO.append((nombre, ahora - _CRONO_T[0]))
+    _CRONO_T[0] = ahora
+
+
+def resumen_cronometro() -> list[str]:
+    if not _CRONO:
+        return []
+    total = sum(s for _f, s in _CRONO)
+    lineas = [f"  Tiempos ({int(total) // 60} min {int(total) % 60:02d} s en total):"]
+    for nombre, seg in _CRONO:
+        lineas.append(f"    {int(round(seg)):>4} s  {nombre}")
+    return lineas
+
+
+def nombre_corto(comando: str) -> str:
+    """Lo que dice qué hace un paso del `post`, sin el `cd` ni el `if` de delante."""
+    c = comando.split("&&")[-1].strip()
+    c = re.sub(r";\s*else.*$", "", c).strip()
+    return c if len(c) <= 70 else c[:67] + "..."
+
+
 def ejecutar_post(name: str, ip: str, port: int, comandos) -> None:
     """Comandos del tipo que se ejecutan DENTRO del droplet al final del todo.
 
@@ -1619,7 +1664,9 @@ def ejecutar_post(name: str, ip: str, port: int, comandos) -> None:
                 f'sudo -u "$DEV_USER" -H bash -lc {shq(comando)}',
             ]
         )
-        if run_remote_script(ip, port, script) != 0:
+        fallo = run_remote_script(ip, port, script) != 0
+        fase(f"final: {nombre_corto(comando)}")
+        if fallo:
             log(
                 f"  AVISO: falló. La máquina existe y está aprovisionada.\n"
                 f"  Reintenta desde dentro:  python scripts/do_droplet.py ssh {name} "
@@ -2268,6 +2315,12 @@ CONFIG_ALMACEN = [
     ("receive.unpackLimit", "1"),
     ("receive.autogc", "true"),
     ("gc.auto", "300"),
+    # COPIA LIGERA (2026-12-13): el dev clona sin historia y sin descargar los ficheros
+    # (`--depth 1 --filter=blob:none` + sparse-checkout), y git pide después, por su id,
+    # sólo lo que va a poner en el disco. Sin estas dos, el almacén se niega a filtrar y
+    # a servir un objeto suelto, y el dev volvería a bajarse los ~620 MB enteros.
+    ("uploadpack.allowFilter", "true"),
+    ("uploadpack.allowAnySHA1InWant", "true"),
     ("gc.autoPackLimit", "4"),
     ("gc.autoDetach", "false"),
 ]
@@ -2677,7 +2730,85 @@ def sincronizar_clon_con_almacen(clon: Path) -> tuple[str, str]:
     )
 
 
-def almacen_conectar(alm: dict, solo_repo: str, maquina: str) -> None:
+# Lo que trae la COPIA LIGERA del repo de datos (2026-12-13). Pedido por el dueño: «elimina
+# la necesidad de foveal-vision-data (por el momento no lo estoy usando) … no dejemos que
+# nada se pierda … en conversaciones trae sólo la última». El dev lo necesita igual —el
+# coordinador archiva ahí las conversaciones, la foto al destruir y su log de errores—,
+# pero sólo esas carpetas, y sin historia. Medido ese día en el mini: el clon de GitHub y
+# el almacén no compartían NI UN objeto, así que cada dev bajaba la copia de GitHub para
+# tirarla y luego 623 MB del almacén, que al mini le costaba 94 s sólo empaquetar.
+# Lo que no se trae SIGUE en el almacén y en git: `almacen completar` lo trae entero.
+# Patrones de sparse-checkout SIN cono: los ficheros de la raíz, ninguna carpeta salvo las
+# del coordinador, y de `conversaciones/` el índice y la última (se añade al clonar).
+LIGERO_PATRONES = ["/*", "!/*/", "/coordinador/", "/errores/", "/conversaciones/README.md"]
+
+
+def ultima_conversacion(rutas: list[str]) -> str:
+    """De las rutas de `conversaciones/`, la conversación más reciente ('' si no hay).
+
+    El nombre empieza por la fecha de inicio (`AAAA-MM-DD-<id>[-n].jsonl.gz`), así que
+    la más reciente es la de mayor nombre; a igualdad, la de mayor ruta.
+    """
+    convs = [r for r in rutas if re.search(r"/\d{4}-\d{2}-\d{2}-[0-9a-f]{8}(-\d+)?\.jsonl\.gz$", r)]
+    if not convs:
+        return ""
+    return max(convs, key=lambda r: (r.rsplit("/", 1)[-1], r))
+
+
+def clonar_ligero(url: str, clon: Path) -> tuple[bool, str]:
+    """Clona `url` en `clon` como COPIA LIGERA. Devuelve (ok, detalle). No lanza.
+
+    Sin historia (`--depth 1`), sin descargar ficheros (`--filter=blob:none`) y con
+    sparse-checkout: al hacer checkout git pide sólo los ficheros de LIGERO_PATRONES y la
+    última conversación. Se puede commitear y empujar (probado en el mini, git 2.43) y lo
+    que falta se lee bajo demanda (`git show HEAD:<ruta>`), que es lo que hace el
+    archivador del coordinador para no pisar una conversación que no está en el disco.
+    """
+    code, _o, err = _git(clon.parent, "clone", "-q", "--depth", "1", "--filter=blob:none",
+                         "--no-checkout", url, str(clon))
+    if code != 0:
+        return False, f"no pude clonar del almacén: {err.splitlines()[-1] if err else '?'}"
+    _c, rutas, _e = _git(clon, "ls-tree", "-r", "--name-only", "HEAD", "--", "conversaciones")
+    ultima = ultima_conversacion(rutas.splitlines())
+    patrones = LIGERO_PATRONES + ([f"/{ultima}"] if ultima else [])
+    code, _o, err = _git(clon, "sparse-checkout", "set", "--no-cone", *patrones)
+    if code == 0:
+        code, _o, err = _git(clon, "checkout", "-q", "main")
+    if code != 0:
+        return False, f"clonado pero no pude dejarlo ligero: {err.splitlines()[-1] if err else '?'}"
+    return True, ("COPIA LIGERA del almacén: sin historia; coordinador/, errores/ y la "
+                  f"última conversación ({ultima.rsplit('/', 1)[-1] if ultima else 'ninguna'}). "
+                  "Lo demás sigue en el almacén: `almacen completar` lo trae")
+
+
+def almacen_completar(alm: dict, solo_repo: str) -> None:
+    """Convierte la copia ligera en un clon completo: todos los ficheros y toda la historia."""
+    base = Path.home() / "src"
+    repos = [solo_repo] if solo_repo else alm["repos"]
+    for repo in repos:
+        clon = base / repo
+        if not (clon / ".git").is_dir():
+            log(f"  {repo}: no está clonado en {base}. Primero: almacen conectar --ligero")
+            continue
+        _c, sparse, _e = _git(clon, "config", "--bool", "core.sparseCheckout")
+        _c, shallow, _e = _git(clon, "rev-parse", "--is-shallow-repository")
+        if sparse != "true" and shallow != "true":
+            log(f"  {repo}: ya es un clon completo.")
+            continue
+        log(f"  {repo}: trayendo del almacén todo lo que la copia ligera no trajo "
+            "(cientos de MB: tarda unos minutos)…")
+        if sparse == "true":
+            code, _o, err = _git(clon, "sparse-checkout", "disable")
+            if code != 0:
+                die(f"{repo}: no pude traer los ficheros: {err.splitlines()[-1] if err else '?'}")
+        if shallow == "true":
+            code, _o, err = _git(clon, "fetch", "-q", "--unshallow", "origin")
+            if code != 0:
+                die(f"{repo}: tengo los ficheros pero no la historia: {err.splitlines()[-1] if err else '?'}")
+        log(f"  {repo}: completo.")
+
+
+def almacen_conectar(alm: dict, solo_repo: str, maquina: str, ligero: bool = False) -> None:
     """Apunta el `origin` de los repos de datos de ESTA máquina al almacén. Idempotente.
 
     La IP del mini se resuelve por la API —cambia cada vez que se rehace— y se deja en el
@@ -2699,10 +2830,17 @@ def almacen_conectar(alm: dict, solo_repo: str, maquina: str) -> None:
     problemas = 0
     for repo in repos:
         clon = base / repo
-        if not (clon / ".git").is_dir():
-            log(f"  {repo}: no está clonado en {base}; nada que conectar.")
-            continue
         url = f"{ALMACEN_HOST}:{alm['monte']}/git/{repo}.git"
+        if not (clon / ".git").is_dir():
+            if not ligero:
+                log(f"  {repo}: no está clonado en {base}; nada que conectar.")
+                continue
+            base.mkdir(parents=True, exist_ok=True)
+            ok, detalle = clonar_ligero(url, clon)
+            log(f"  {repo}: {detalle}")
+            if not ok:
+                problemas += 1
+            continue
         _c, actual, _e = _git(clon, "remote", "get-url", "origin")
         _c, github, _e = _git(clon, "remote", "get-url", "github")
         if actual and "github.com" in actual and not github:
@@ -2890,7 +3028,9 @@ def cmd_almacen(args: argparse.Namespace) -> None:
     if accion == "instalar":
         almacen_instalar(alm, args.seco, args.espejar_desde_github)
     elif accion == "conectar":
-        almacen_conectar(alm, args.repo or "", args.maquina or "")
+        almacen_conectar(alm, args.repo or "", args.maquina or "", ligero=args.ligero)
+    elif accion == "completar":
+        almacen_completar(alm, args.repo or "")
     elif accion == "estado":
         almacen_estado(alm, args.maquina or "")
     elif accion == "probar":
@@ -4340,6 +4480,7 @@ def cmd_provision(args: argparse.Namespace) -> bool:
 
     if not args.skip_wait:
         wait_for_dev_tools(ip, port)
+        fase("cloud-init: herramientas (Node, Claude Code, gh, uv)")
 
     if not os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "").strip():
         log(
@@ -4366,6 +4507,7 @@ def cmd_provision(args: argparse.Namespace) -> bool:
     # Faltar repos no es lo mismo que no haber aprovisionado: la máquina sirve,
     # pero le falta trabajo. Se sigue hasta el final y se cobra al salir.
     incompleto = code == PROVISION_INCOMPLETO
+    fase(f"aprovisionar: secretos, {len(repos)} repos, {len(services)} servicio(s)")
     if code != 0 and not incompleto:
         die(f"El aprovisionamiento falló (código {code}).")
 
@@ -4374,6 +4516,7 @@ def cmd_provision(args: argparse.Namespace) -> bool:
         hacer_lanzador(name, ip, port)
 
     reiniciar_servicios(ip, port, services)
+    fase("clave de flota y reinicio de servicios")
 
     if incompleto:
         if getattr(args, "desde_launch", False):
@@ -6627,7 +6770,13 @@ def main() -> None:
         "almacen",
         help="el volumen del mini como remoto git de los datos: entra todo, nadie borra",
     )
-    p.add_argument("action", choices=["instalar", "conectar", "estado", "probar"])
+    p.add_argument("action", choices=["instalar", "conectar", "completar", "estado", "probar"])
+    p.add_argument(
+        "--ligero", action="store_true",
+        help="en conectar: si el repo no está clonado, clonarlo del almacén como COPIA LIGERA "
+        "(sin historia; sólo lo que usa el coordinador y la última conversación). "
+        "`completar` lo convierte después en un clon entero",
+    )
     p.add_argument("--repo", help="sólo ese repo (por defecto, los que declara types/mini.json)")
     p.add_argument("--maquina", help="droplet que lleva el volumen (por defecto: mini)")
     p.add_argument(
